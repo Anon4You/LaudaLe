@@ -24,13 +24,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Termux. Go only internally links android/arm64; the other three
-          # arches need external (cgo) linking, so the NDK clang is wired in as
-          # the C compiler — same approach the Termux community uses.
+          # Termux. All four arches are cgo-linked through the NDK clang. Not
+          # just because Go needs it for arm/386/amd64: a CGO_ENABLED=0 binary
+          # uses Go's own resolver, and on Android there is no /etc/resolv.conf
+          # it can read, so every lookup dies on [::1]:53. cgo hands DNS to
+          # bionic, which is what actually knows the device's nameservers.
           - target: termux-aarch64
             goos: android
             goarch: arm64
-            cgo: "0"
+            cgo: "1"
+            triple: aarch64-linux-android
           - target: termux-arm
             goos: android
             goarch: arm

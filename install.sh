@@ -160,7 +160,18 @@ build_from_source() {
     cd "$SRC_DIR"
 
     echo "==> building (this can take a minute)"
-    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION#v}" -o laudale .
+    # Termux needs cgo: a pure-Go build can't read Android's nameservers and
+    # every lookup fails on [::1]:53. Bionic's resolver is only reachable
+    # through cgo.
+    if [ -n "${TERMUX_VERSION:-}" ]; then
+        command -v clang >/dev/null 2>&1 || {
+            echo "✗ clang not found — Termux needs it for cgo (pkg install clang)" >&2
+            exit 1
+        }
+        CGO_ENABLED=1 go build -trimpath -ldflags "-s -w -X main.version=${VERSION#v}" -o laudale .
+    else
+        CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION#v}" -o laudale .
+    fi
 
     [ -f laudale ] || { echo "✗ build finished but binary is missing" >&2; exit 1; }
 
