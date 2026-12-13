@@ -1,0 +1,5 @@
+laudale
+*.log
+*.jsonl
+tools/
+internal/api/data/endpoints.src.json

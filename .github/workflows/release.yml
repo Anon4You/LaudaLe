@@ -1,0 +1,136 @@
+# Release build — laudale binaries for Termux, Linux and macOS.
+#
+# Trigger: pushing a tag like v1.1 builds every target, creates the GitHub
+# Release and uploads `laudale-<ver>-<target>.tar.gz` plus a merged SHA256SUMS.
+# Nothing is built or published on a normal branch push.
+#
+# Nothing ships unless gofmt, vet and the test suite pass first.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Termux. Go only internally links android/arm64; the other three
+          # arches need external (cgo) linking, so the NDK clang is wired in as
+          # the C compiler — same approach the Termux community uses.
+          - target: termux-aarch64
+            goos: android
+            goarch: arm64
+            cgo: "0"
+          - target: termux-arm
+            goos: android
+            goarch: arm
+            goarm: "7"
+            cgo: "1"
+            triple: armv7a-linux-androideabi
+          - target: termux-x86_64
+            goos: android
+            goarch: amd64
+            cgo: "1"
+            triple: x86_64-linux-android
+          - target: termux-i686
+            goos: android
+            goarch: "386"
+            go386: sse2
+            cgo: "1"
+            triple: i686-linux-android
+          # Desktop
+          - target: linux-amd64
+            cgo: "0"
+            goos: linux
+            goarch: amd64
+          - target: linux-arm64
+            cgo: "0"
+            goos: linux
+            goarch: arm64
+          - target: darwin-arm64
+            cgo: "0"
+            goos: darwin
+            goarch: arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify
+        run: |
+          set -eu
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+
+      - name: Set up Android NDK
+        if: matrix.triple != ''
+        run: |
+          set -eu
+          NDK="${ANDROID_NDK_LATEST_HOME:-$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/ndk/* 2>/dev/null | tail -n 1)}"
+          [ -d "$NDK" ] || { echo "Android NDK not found on runner"; exit 1; }
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "CC=${BIN}/${{ matrix.triple }}24-clang" >> "$GITHUB_ENV"
+
+      - name: Cross-compile
+        run: |
+          set -eu
+          export CGO_ENABLED=${{ matrix.cgo }} GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
+            GOARM=${{ matrix.goarm }} GO386=${{ matrix.go386 }}
+          VER="${GITHUB_REF_NAME:-dev}"; VER="${VER#v}"
+          go build -trimpath -ldflags "-s -w -X main.version=${VER}" -o stage/laudale .
+          test -s stage/laudale
+
+      - name: Package
+        run: |
+          set -eu
+          VER="${GITHUB_REF_NAME:-${GITHUB_SHA::7}}"; VER="${VER#v}"
+          NAME="laudale-${VER}-${{ matrix.target }}"
+          tar -czf "$NAME.tar.gz" -C stage laudale
+          sha256sum "$NAME.tar.gz" | tee "sha256sums.${{ matrix.target }}"
+          echo "ARTIFACT=$NAME.tar.gz" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            *.tar.gz
+            sha256sums.*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+
+      - name: Merge checksums
+        working-directory: dist
+        run: cat sha256sums.* | sort -k2 > SHA256SUMS && rm sha256sums.* && cat SHA256SUMS
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
